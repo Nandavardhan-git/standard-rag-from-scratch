@@ -1,6 +1,12 @@
 
 # Standard RAG From Scratch
 
+[Try the public PDF demo](https://standard-rag-nandavardhan.vercel.app)
+
+The browser demo in `web/` ranks sentences by term coverage and rarity, extracts an answer with a page citation, and hides the supporting passages until requested. Low overlap can trigger an insufficient-evidence message. This heuristic can miss paraphrases or return a related sentence that does not answer the question. Optional BGE reranking downloads a model. Optional Gemini generation sends the question and selected passages directly to Google with your own key. The demo keeps the index in memory. The Python pipeline below uses persistent ChromaDB.
+
+Run the demo with `python -m http.server 8000 --directory web` and open http://localhost:8000. Run the ranking checks with `node --test evaluation/web.test.mjs`. Deploy only the contents of `web/` as static files.
+
 A production-oriented Retrieval-Augmented Generation (RAG) project built from first principles to understand how each component works before combining them into a complete pipeline.
 
 The project takes a raw PDF, processes and chunks its content, converts the chunks into embeddings, stores them in ChromaDB, retrieves relevant information for a user query, and uses Gemini to generate a grounded answer.
