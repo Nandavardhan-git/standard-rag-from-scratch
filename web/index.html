@@ -73,6 +73,44 @@
     #status {
       font-weight: bold;
     }
+
+    progress {
+      width: 100%;
+      accent-color: #125747;
+      display: block;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    #load {
+      margin: 0 0 18px;
+      color: #125747;
+      font-size: 0.92rem;
+    }
+    #load.error {
+      color: #a23420;
+    }
+    #load.busy::before {
+      content: "";
+      display: inline-block;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: 2px solid #b9cfc7;
+      border-top-color: #125747;
+      animation: spin 0.8s linear infinite;
+      margin-right: 8px;
+    }
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #load.busy::before {
+        animation: none;
+      }
+    }
   </style>
   <header>
     <strong>▰　Standard RAG · Browser demo</strong
@@ -88,8 +126,17 @@
       ><input type="checkbox" id="sample" style="width: auto; margin: 0" /> Try
       a sample about the Python pipeline</label
     ><label
-      >Document<input type="file" id="pdf" accept=".pdf" required
+      >Document<br /><small id="limits"
+        >Text PDF only · Maximum 20 MB and 100 pages</small
+      ><input
+        type="file"
+        aria-describedby="limits load"
+        id="pdf"
+        accept=".pdf"
+        required
     /></label>
+    <progress id="progress" hidden aria-label="PDF pages processed"></progress>
+    <div id="load" role="status"></div>
     <label
       >Question<input
         id="q"
@@ -101,27 +148,13 @@
       ><input id="semantic" type="checkbox" style="width: auto" /> Use BGE
       semantic reranking (slower)</label
     >
-    <details>
-      <summary>Generate an answer with Gemini · optional</summary>
-      <p>
-        With a key, your question and up to five passages go to Google. Your key
-        is used directly in this tab. API charges may apply.
-      </p>
-      <input
-        id="key"
-        type="password"
-        autocomplete="off"
-        placeholder="Gemini API key"
-        aria-label="Gemini API key"
-      />
-    </details>
-    <button>Get answer →</button>
+    <button disabled>Get answer →</button>
   </form>
   <div id="status" role="status"></div>
   <div id="results"></div>
   <small
-    >Text PDFs only · Up to 20 MB and 100 pages · First semantic search
-    downloads the BGE model. Reload to clear the document.</small
+    >Your PDF stays in this tab. The first semantic search downloads the BGE
+    model. Reload to clear the document.</small
   >
   <script type="module" src="./app.js"></script>
 </html>

@@ -1,6 +1,4 @@
 import { rank } from "./rank.mjs";
-const template =
-  "\nYou are a helpful assistant answering questions about a document.\nUse the provided context to answer the user's question.\nYou may summarize or reasonably infer the answer from the information\ncontained in the context.\nIf the context genuinely does not contain enough information,\nsay that the information is not available in the provided context.\nContext:\n@context\nQuestion:\n@question\nAnswer:\n";
 const $ = (s) => document.querySelector(s),
   status = $("#status"),
   results = $("#results");
@@ -13,7 +11,7 @@ function card(title, body) {
   article.append(b, "\n" + body);
   results.append(article);
 }
-async function read(file) {
+async function read(file, report) {
   if (file.size > 20e6) throw Error("Choose a PDF under 20 MB.");
   const base = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/";
   const pdf = await import(base + "pdf.min.mjs");
@@ -25,6 +23,7 @@ async function read(file) {
   const parts = [];
   try {
     if (doc.numPages > 100) throw Error("Choose a PDF with at most 100 pages.");
+    report(0, doc.numPages);
     for (let page = 1; page <= doc.numPages; page++) {
       const content = await (await doc.getPage(page)).getTextContent();
       const t = content.items
@@ -40,13 +39,14 @@ async function read(file) {
         if (parts.length > 500) throw Error("Please choose a shorter PDF.");
         if (i + 1000 >= t.length) break;
       }
+      report(page, doc.numPages);
     }
   } finally {
     await doc.destroy();
   }
   if (!parts.length)
     throw Error("No text found. Try a PDF with selectable text.");
-  return parts;
+  return { parts, pages: doc.numPages };
 }
 async function search(q) {
   if (!$("#semantic").checked)
@@ -87,21 +87,77 @@ async function search(q) {
   }
 }
 const form = $("form");
-$("#pdf").onchange = () => {
+const input = $("#pdf"),
+  load = $("#load"),
+  progress = $("#progress"),
+  submit = $("button");
+let revision = 0;
+function resetDocument() {
+  revision++;
   chunks = [];
   results.replaceChildren();
-  status.textContent = "";
+  status.textContent = load.textContent = load.className = "";
+  progress.hidden = true;
+  submit.disabled = true;
+}
+input.onchange = async () => {
+  resetDocument();
+  const id = revision,
+    file = input.files[0];
+  if (!file) return;
+  try {
+    if (!/\.pdf$/i.test(file.name)) throw Error("Please choose a PDF file.");
+    if (file.size > 20000000)
+      throw Error("This file exceeds the 20 MB limit. Choose a smaller PDF.");
+    if (!file.size) throw Error("This file is empty. Choose another PDF.");
+    load.className = "busy";
+    load.textContent = "Opening PDF on this device…";
+    progress.removeAttribute("value");
+    progress.hidden = false;
+    const { parts, pages } = await read(file, (done, total) => {
+      if (id !== revision) throw Error("Selection changed");
+      progress.max = total;
+      progress.value = done;
+      load.textContent =
+        "Reading PDF · " +
+        done +
+        " of " +
+        total +
+        " pages · " +
+        Math.floor((done * 100) / total) +
+        "%";
+    });
+    if (id !== revision) return;
+    chunks = parts;
+    load.className = "";
+    load.textContent =
+      "Ready · 100% · " +
+      pages +
+      (pages === 1 ? " page" : " pages") +
+      " processed";
+    submit.disabled = false;
+  } catch (err) {
+    if (id !== revision) return;
+    input.value = "";
+    load.className = "error";
+    load.textContent =
+      err.name === "PasswordException"
+        ? "Choose an unlocked PDF."
+        : err.name === "Error"
+          ? err.message
+          : "Could not open this PDF. Check the file and your connection, then try again.";
+  } finally {
+    if (id === revision) progress.hidden = true;
+  }
 };
 form.onsubmit = async (e) => {
   e.preventDefault();
-  const q = $("#q").value.trim(),
-    key = $("#key").value.trim();
-  if (!q) return;
+  const q = $("#q").value.trim();
+  if (!q || !chunks.length || submit.disabled) return;
   for (const x of form.elements) x.disabled = true;
   results.replaceChildren();
-  status.textContent = "Reading PDF…";
+  status.textContent = "Searching document…";
   try {
-    if (!chunks.length) chunks = await read($("#pdf").files[0]);
     const hits = await search(q);
     if (!status.textContent.startsWith("Semantic model unavailable"))
       status.textContent = "";
@@ -113,54 +169,6 @@ form.onsubmit = async (e) => {
     const best = hits[0];
     card("Answer · Page " + best.page, best.answer);
 
-    if (key) {
-      status.textContent = "Generating with Gemini…";
-      const context = hits
-        .map((c) => "Page " + c.page + "\n" + c.text)
-        .join("\n\n");
-      const text = template.replace(/@context|@question/g, (s) =>
-        s === "@context" ? context : q,
-      );
-      try {
-        const api = "https://generativelanguage.googleapis.com/v1beta/";
-        const catalog = await (
-          await fetch(api + "models", {
-            headers: { "x-goog-api-key": key },
-            signal: AbortSignal.timeout(10000),
-          })
-        ).json();
-        const modelName = catalog.models
-          .filter(
-            (m) =>
-              /^models\/gemini-[0-9.]+-flash$/.test(m.name) &&
-              m.supportedGenerationMethods?.includes("generateContent"),
-          )
-          .map((m) => m.name)
-          .sort()
-          .pop();
-        if (!modelName) throw Error();
-        const response = await fetch(api + modelName + ":generateContent", {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-goog-api-key": key,
-          },
-          body: JSON.stringify({ contents: [{ parts: [{ text }] }] }),
-          signal: AbortSignal.timeout(45000),
-        });
-        const answer = (await response.json()).candidates[0].content.parts
-          .map((p) => p.text)
-          .join("");
-        if (!answer) throw Error();
-        card("Gemini answer", answer);
-      } catch {
-        card(
-          "Gemini unavailable",
-          "Check your API key, model access and quota. Retrieved passages appear below.",
-        );
-      }
-    }
-    if (key) status.textContent = "";
     const sources = document.createElement("details");
     const summary = document.createElement("summary");
     summary.textContent = "View supporting passages";
@@ -179,7 +187,10 @@ form.onsubmit = async (e) => {
   }
 };
 $("#sample").onchange = () => {
+  resetDocument();
+  input.value = "";
   const use = $("#sample").checked;
+  submit.disabled = !use;
   $("#pdf").required = !use;
   $("#pdf").parentElement.hidden = use;
   $("#q").value = use ? "How are embeddings stored?" : "";
