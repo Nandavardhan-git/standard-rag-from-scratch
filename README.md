@@ -3,7 +3,13 @@
 
 [Try the public PDF demo](https://standard-rag-nandavardhan.vercel.app)
 
-The browser demo in `web/` ranks sentences by term coverage and rarity, extracts an answer with a page citation, and hides the supporting passages until requested. Low overlap can trigger an insufficient-evidence message. This heuristic can miss paraphrases or return a related sentence that does not answer the question. Optional BGE reranking downloads a model. The public demo processes text PDFs locally on selection (up to 20 MB, 100 pages and 500 passages). It never requests API keys or calls Gemini. Only the separate Python CLI uses Gemini. The demo keeps the index in memory. The Python pipeline below uses persistent ChromaDB.
+### Folio · browser chat
+
+Add up to five text PDFs (20 MB, 100 pages and 500 chunks each). A browser worker uses PDF.js and Transformers.js to encode overlapping 1,000-character windows with quantized Xenova/bge-small-en-v1.5. First use downloads model assets and can take time. A tab-local vector store ranks all passages by cosine similarity, using five by default. Expand the retrieved passages to check citations. Without a key the app selects a local excerpt. New chat keeps documents. Removing a document clears the conversation. Reload clears the in-memory store.
+
+**Optional Gemini access.** Connect with a dedicated Gemini API key restricted to the required service. The browser contacts Google to list models and sends a generation request per question with up to K passages, your question and up to two recent Gemini turns. Your project quota and billing apply. Set limits, avoid sensitive content and disconnect after use. The app does not persist keys or proxy them through Vercel. A compromised browser, extension or page can still read a browser-held key. Disconnect clears the key and aborts pending calls but cannot undo sent requests. The PDF and embedding worker downloads third-party code and weights. Generated answers and citations can be wrong.
+
+The CLI below uses persistent ChromaDB. Its evaluation metrics do not measure this browser implementation.
 
 Run the demo with `python -m http.server 8000 --directory web` and open http://localhost:8000. Run the ranking checks with `node --test evaluation/web.test.mjs`. Deploy only the contents of `web/` as static files.
 
