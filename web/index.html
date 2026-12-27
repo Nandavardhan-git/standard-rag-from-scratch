@@ -50,7 +50,7 @@
         <a
           target="_blank"
           rel="noopener noreferrer"
-          href="https://github.com/Nandavardhan-git/standard-rag-from-scratch"
+          href="https://github.com/Nandavardhan-git/standard-rag-from-scratch/tree/web-application"
           >Standard RAG on GitHub</a
         >
       </div>
@@ -135,6 +135,8 @@
         <div id="thread" role="log"></div>
       </div>
       <footer>
+        <small id="stage"></small
+        ><button hidden id="stop">Stop response</button>
         <div id="activity" role="status"></div>
         <progress hidden max="100"></progress>
         <form>
@@ -178,7 +180,8 @@
         pays for usage. Set quotas before connecting.
       </p>
       <p>
-        Each message sends your question, two recent turns and up to
+        Connecting sends one short test prompt that may incur a charge. Each
+        message sends your question, two recent turns and up to
         <b id="limit"></b> passages to Google. Keep sensitive content out of
         chat.
       </p>
@@ -198,7 +201,7 @@
       <div id="error" role="alert"></div>
       <div class="actions">
         <button id="cancel" class="outline">Cancel</button
-        ><button class="primary" id="save">Connect</button>
+        ><button class="primary" id="save">Test and connect</button>
       </div>
     </dialog>
     <script type="module" src="./app.js"></script>

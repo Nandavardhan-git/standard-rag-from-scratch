@@ -1,4 +1,5 @@
-import { rank } from "./rank.mjs";
+import { local, retrieve, isOverview } from "./retrieval.mjs";
+import { connect, generate, explain } from "./gemini.mjs";
 const $ = (s) => document.querySelector(s);
 const icons = {
   plus: "M12 5v14M5 12h14",
@@ -21,7 +22,6 @@ const files = $("#pdf"),
   secret = $("#secret");
 let docs = [],
   historyTurns = [],
-  worker,
   busy = false,
   session = null,
   request;
@@ -53,7 +53,7 @@ function update() {
     ? "Disconnect Gemini"
     : "Connect Gemini";
   $("#mode").textContent = session
-    ? "Gemini · Top " + $("#k").value
+    ? session.model + " · Top " + $("#k").value
     : "Local excerpts";
   $("#privacy").textContent = session
     ? "Google receives selected passages and recent chat. Your key’s quota applies."
@@ -76,10 +76,23 @@ function reset() {
   $("#welcome").hidden = !!docs.length;
   notice("");
   if (docs.length) {
-    node("h3", "What would you like to know?", thread);
+    const intro = node("div", "", thread);
+    intro.className = "intro";
+    node("b", "READY TO EXPLORE", intro);
+    node(
+      "h2",
+      docs.length === 1 ? docs[0].name : docs.length + " documents",
+      intro,
+    );
+    node(
+      "p",
+      parts().length +
+        " passages available · Select a prompt or ask your own question.",
+      intro,
+    );
     for (const prompt of docs[0].sample
       ? ["How are embeddings stored?", "How is a PDF split into chunks?"]
-      : ["What are the main findings?", "Summarize the key points."]) {
+      : ["Tell me about this book", "Summarize the key points."]) {
       node("button", prompt, thread).onclick = () => {
         q.value = prompt;
         update();
@@ -104,10 +117,10 @@ function list() {
       docs = docs.filter((x) => x !== d);
       list();
       reset();
+      indexing();
     };
   }
-  $("#index").textContent =
-    "BGE Small · " + parts().length + " vectors in this tab";
+  indexing();
 }
 $("#fresh").onclick = () => {
   reset();
@@ -122,14 +135,53 @@ q.onkeydown = (e) => {
     if (!$("#send").disabled) $("form").requestSubmit();
   }
 };
+const workers = {};
+let queue = Promise.resolve(),
+  embedding = false;
+function indexing(label) {
+  const n = docs
+    .filter((d) => d.parts[0]?.vector)
+    .reduce((sum, d) => sum + d.parts.length, 0);
+  const status =
+    label ||
+    (!docs.length
+      ? "BGE Small · In this tab"
+      : n === parts().length
+        ? "BGE ready · " + n + " vectors"
+        : docs.some((d) => d.failed)
+          ? "Text search · BGE unavailable"
+          : "Text search ready · Building vectors…");
+  $("#index").textContent = status;
+  $("#stage").textContent = docs.length ? status : "";
+}
+function background(d) {
+  queue = queue.then(async () => {
+    if (!docs.includes(d)) return;
+    try {
+      embedding = true;
+      const indexed = await compute({
+        index: { pages: d.pages, parts: d.parts },
+      });
+      if (docs.includes(d)) d.parts = indexed.parts;
+    } catch {
+      d.failed = true;
+    } finally {
+      embedding = false;
+    }
+    indexing();
+  });
+}
 function compute(payload) {
+  const id = payload.file || payload.sample ? "pdf" : "bge";
+  let worker = workers[id];
   return new Promise((resolve, reject) => {
     worker ??= new Worker("./engine.js", { type: "module" });
+    workers[id] = worker;
     let timer;
     function fail(reason) {
       clearTimeout(timer);
       worker.terminate();
-      worker = null;
+      workers[id] = null;
       reject(Error(reason));
     }
     function tick() {
@@ -144,7 +196,10 @@ function compute(payload) {
     worker.onmessage = ({ data }) => {
       if (data.label) {
         tick();
-        notice(data.label, data.value);
+        if (payload.index) {
+          if (docs.some((d) => d.parts === payload.index.parts))
+            indexing(data.label);
+        } else notice(data.label, data.value);
       } else if (data.error) fail(data.error);
       else if (data.result) {
         clearTimeout(timer);
@@ -176,9 +231,15 @@ async function add(selected) {
       doc.name = file.name;
       doc.sample = !!file.sample;
       doc.parts.forEach((p) => (p.name = file.name));
+      if (!doc.sample && docs.some((d) => d.sample)) {
+        docs = docs.filter((d) => !d.sample);
+        historyTurns = [];
+        thread.replaceChildren();
+      }
       docs.push(doc);
+      background(doc);
       list();
-      if (!historyTurns.length && !thread.querySelector("article")) reset();
+      if (!thread.querySelector("article")) reset();
       lock(true);
     } catch (e) {
       issues.push(file.name + " — " + e.message);
@@ -186,7 +247,7 @@ async function add(selected) {
   }
   notice(
     issues.join(" · ") ||
-      "Ready · 100% · " + parts().length + " passages indexed",
+      "Ready · 100% · " + parts().length + " passages extracted",
   );
   lock(false);
 }
@@ -229,24 +290,6 @@ $("#sample").onclick = () =>
       },
     },
   ]);
-const api = "https://generativelanguage.googleapis.com/v1beta/models";
-async function google(path, key, body) {
-  request = new AbortController();
-  const r = await fetch(api + path, {
-    method: body ? "POST" : "GET",
-    redirect: "error",
-    credentials: "omit",
-    cache: "no-store",
-    signal: AbortSignal.any([request.signal, AbortSignal.timeout(45000)]),
-    headers: {
-      "x-goog-api-key": key,
-      ...(body ? { "Content-Type": "application/json" } : {}),
-    },
-    body: body && JSON.stringify(body),
-  });
-  if (!r.ok) throw Error(String(r.status));
-  return r.json();
-}
 function disconnect() {
   request?.abort();
   session = null;
@@ -282,30 +325,24 @@ $("#save").onclick = async () => {
   }
   secret.value = "";
   $("#save").disabled = true;
-  $("#error").textContent = "Checking model access…";
+  $("#error").textContent = "Testing generation with a short prompt…";
+  request = new AbortController();
+  const attempt = request;
   try {
-    const { models } = await google("", key);
-    const model = models
-      .filter(
-        (m) =>
-          /^models\/gemini-[0-9.]+-flash(-lite)?$/.test(m.name) &&
-          m.supportedGenerationMethods?.includes("generateContent"),
-      )
-      .map((m) => m.name)
-      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
-    if (!model || !modal.open) throw Error();
-    session = { key, model: model.slice(7) };
+    const verified = await connect(key, attempt);
+    if (!modal.open || attempt.signal.aborted) return;
+    session = verified;
     historyTurns = [];
     modal.close();
     update();
-    notice("Connected · " + session.model);
-  } catch {
-    $("#error").textContent =
-      "Could not verify Gemini Flash access. Check the key, restrictions and network.";
+    notice("Verified · " + session.model);
+  } catch (err) {
+    $("#error").textContent = explain(err);
   } finally {
     $("#save").disabled = false;
   }
 };
+$("#stop").onclick = () => request?.abort();
 function scroll() {
   $("#scroll").scrollTop = $("#scroll").scrollHeight;
 }
@@ -325,18 +362,52 @@ $("form").onsubmit = async (e) => {
   notice("Finding relevant passages…", null);
   const reply = node("article", "", thread);
   try {
-    const vector = await compute({ query: question });
-    const hits = parts()
-      .map((p) => ({
-        ...p,
-        similarity: vector.reduce((s, x, j) => s + x * p.vector[j], 0),
-      }))
-      .sort((a, b) => b.similarity - a.similarity)
-      .slice(0, Number($("#k").value));
+    const start = performance.now();
+    const overview = isOverview(question);
+    let vector;
+    if (!overview && !embedding && docs.every((d) => d.parts[0].vector)) {
+      try {
+        vector = await compute({ query: question });
+      } catch {
+        indexing("BGE unavailable · Text search");
+      }
+    }
+    const hits = retrieve(docs, question, Number($("#k").value), vector);
+    const timing = node(
+      "small",
+      (overview
+        ? "Section overview"
+        : vector
+          ? "Hybrid search"
+          : "Text search") +
+        " · " +
+        Math.round(performance.now() - start) +
+        " ms",
+      reply,
+    );
+    const immediate = node("div", "", reply);
+    node("b", overview ? "Document highlights" : "Local excerpt", immediate);
+    node("div", local(hits, question), immediate);
+    const details = node("details", "", reply);
+    node(
+      "summary",
+      hits.length + " source passage" + (hits.length === 1 ? "" : "s"),
+      details,
+    );
+    hits.forEach((h, i) =>
+      node(
+        "p",
+        "[" + (i + 1) + "] " + h.name + " · Page " + h.page + "\n" + h.text,
+        details,
+      ),
+    );
+    scroll();
+    notice("");
     if (active && session === active) {
       notice("Gemini is answering…", null);
       const evidence = hits.map((h, i) => ({
         id: i + 1,
+        document: docs.findIndex((d) => d.name === h.name) + 1,
         page: h.page,
         text: h.text,
       }));
@@ -363,66 +434,70 @@ $("form").onsubmit = async (e) => {
           },
         ],
       };
+      const panel = node("div", "", reply);
+      details.before(panel);
+      const heading = node("b", "Gemini", panel);
+      const content = node("div", "", panel);
+      request = new AbortController();
+      $("#stop").hidden = false;
+      const t = performance.now();
+      const timer = setInterval(
+        () =>
+          notice(
+            "Waiting for Gemini · " +
+              Math.floor((performance.now() - t) / 1000) +
+              " s",
+            null,
+          ),
+        1000,
+      );
       try {
-        const result = await google(
-          "/" + active.model + ":generateContent",
-          active.key,
-          body,
-        );
-        const answer = result.candidates?.[0]?.content?.parts
-          ?.filter((p) => !p.thought)
-          .map((p) => p.text)
-          .join("");
-        if (!answer || active !== session) throw Error();
-        node("b", "Gemini", reply);
-        node("div", answer, reply);
-        historyTurns = [
-          ...historyTurns,
-          { question, answer: answer.slice(0, 1500) },
-        ].slice(-2);
+        const answer = await generate(active, request, body, (text) => {
+          if (active !== session) return;
+          if (!content.textContent) {
+            clearInterval(timer);
+            timing.textContent +=
+              " · First text " +
+              ((performance.now() - t) / 1000).toFixed(1) +
+              " s";
+            immediate.hidden = true;
+            notice("Receiving answer…", null);
+          }
+          content.textContent = text;
+          scroll();
+        });
+        if (active === session)
+          historyTurns = [
+            ...historyTurns,
+            { question, answer: answer.slice(0, 1500) },
+          ].slice(-2);
       } catch (err) {
-        if (["401", "403", "400"].includes(err.message)) disconnect();
-        node(
-          "div",
-          err.message === "429"
-            ? "Gemini quota reached. Check your limits."
-            : "Gemini unavailable or disconnected. Check your connection and key.",
-          reply,
-        );
+        if (["401", "403"].includes(err.message)) disconnect();
+        if (!content.textContent) immediate.before(panel);
+        heading.textContent = content.textContent
+          ? "Incomplete Gemini response"
+          : "Gemini could not answer";
+        immediate.hidden = false;
+        node("p", explain(err), panel).className = "issue";
+        node("button", "Use question again", panel).onclick = () => {
+          q.value = question;
+          update();
+          q.focus();
+        };
+      } finally {
+        clearInterval(timer);
+        $("#stop").hidden = true;
+        timing.textContent +=
+          " · Gemini " + ((performance.now() - t) / 1000).toFixed(1) + " s";
+        notice("");
       }
     }
-    if (!reply.querySelector("b")) {
-      const best = rank(hits, question)[0];
-      node("b", "Local excerpt", reply);
-      node(
-        "div",
-        best
-          ? best.answer +
-              " [" +
-              (hits.findIndex((h) => h.text === best.text) + 1) +
-              "]"
-          : "No confident excerpt found. Try more specific words or connect Gemini.",
-        reply,
-      );
-    }
-    const details = node("details", "", reply);
-    node(
-      "summary",
-      hits.length + " retrieved passage" + (hits.length === 1 ? "" : "s"),
-      details,
-    );
-    hits.forEach((h, i) =>
-      node(
-        "p",
-        "[" + (i + 1) + "] " + h.name + " · Page " + h.page + "\n" + h.text,
-        details,
-      ),
-    );
-    notice("");
   } catch {
     notice("Could not search the index. Check your connection and try again.");
   } finally {
     lock(false);
-    scroll();
+    if (reply.offsetHeight > $("#scroll").clientHeight)
+      reply.scrollIntoView({ block: "start" });
+    else scroll();
   }
 };

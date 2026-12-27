@@ -70,11 +70,12 @@ self.onmessage = async ({ data }) => {
   try {
     if (data.query)
       return postMessage({ result: (await embed([data.query]))[0] });
-    let doc = data.sample;
+    let doc = data.index || data.sample;
     if (!doc)
       doc = await read(data.file, (n, total) =>
         progress("Reading page " + n + " of " + total, (100 * n) / total),
       );
+    if (!data.index) return postMessage({ result: doc });
     for (let i = 0; i < doc.parts.length; i += 6) {
       const batch = doc.parts.slice(i, i + 6);
       progress(
